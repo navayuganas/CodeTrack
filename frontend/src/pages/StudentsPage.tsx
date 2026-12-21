@@ -10,10 +10,13 @@ import {
   type SpreadsheetField,
   type SpreadsheetPreviewResponse,
   type StudentProfile,
+  type TableCandidate,
+  type UploadOptions,
 } from '../api/students.ts'
 import { ColumnMapper } from '../components/upload/ColumnMapper.tsx'
 import { DropZone } from '../components/upload/DropZone.tsx'
 import { PreviewTable } from '../components/upload/PreviewTable.tsx'
+import { TableSelector } from '../components/upload/TableSelector.tsx'
 
 export function StudentsPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -35,19 +38,19 @@ export function StudentsPage() {
     return () => controller.abort()
   }, [])
 
-  const runUpload = async (targetFile: File, mapping?: ColumnMapping | null) => {
+  const runUpload = async (targetFile: File, options?: UploadOptions) => {
     setLoading(true)
     setError(null)
     setConfirmedRoster(null)
     try {
-      const result = await uploadSpreadsheet(targetFile, mapping)
+      const result = await uploadSpreadsheet(targetFile, options)
       setFile(targetFile)
       setPreview(result)
       setDraftMapping({ ...result.columnMapping })
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unable to process the spreadsheet.'
       setError(message)
-      if (!mapping) {
+      if (!options) {
         setFile(targetFile)
         setPreview(null)
         setDraftMapping(null)
@@ -65,15 +68,34 @@ export function StudentsPage() {
     setConfirmedRoster(null)
   }
 
+  const handleSelectCandidate = (candidate: TableCandidate) => {
+    if (!file) {
+      return
+    }
+    void runUpload(file, { candidateId: candidate.id })
+  }
+
+  const handleSelectManual = (sheetIndex: number, headerRow: number) => {
+    if (!file) {
+      return
+    }
+    void runUpload(file, { sheetIndex, headerRow })
+  }
+
   const handleMappingChange = (field: SpreadsheetField, columnIndex: number | null) => {
     setDraftMapping((prev) => (prev ? { ...prev, [field]: columnIndex } : prev))
   }
 
   const handleApplyMapping = () => {
-    if (!file || !draftMapping) {
+    if (!file || !draftMapping || !preview) {
       return
     }
-    void runUpload(file, draftMapping)
+    void runUpload(file, {
+      candidateId: preview.selectedCandidateId,
+      sheetIndex: preview.selectedCandidateId ? undefined : preview.selectedSheetIndex,
+      headerRow: preview.selectedCandidateId ? undefined : preview.selectedHeaderRowNumber,
+      mapping: draftMapping,
+    })
   }
 
   const handleResetMapping = () => {
@@ -230,6 +252,13 @@ export function StudentsPage() {
               </ul>
             </div>
           ) : null}
+
+          <TableSelector
+            preview={preview}
+            busy={loading || confirming}
+            onSelectCandidate={handleSelectCandidate}
+            onSelectManual={handleSelectManual}
+          />
 
           <ColumnMapper
             headers={preview.headers}

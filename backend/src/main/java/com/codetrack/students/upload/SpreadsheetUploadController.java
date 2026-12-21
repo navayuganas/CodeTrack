@@ -35,11 +35,23 @@ public class SpreadsheetUploadController {
 	@PostMapping(path = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
 	public SpreadsheetPreviewResponse upload(
 			@RequestParam("file") MultipartFile file,
+			@RequestParam(value = "candidateId", required = false) String candidateId,
+			@RequestParam(value = "sheetIndex", required = false) Integer sheetIndex,
+			@RequestParam(value = "headerRow", required = false) Integer headerRow,
+			@RequestParam(value = "startColumn", required = false) Integer startColumn,
+			@RequestParam(value = "endColumn", required = false) Integer endColumn,
 			@RequestParam(value = "mapping", required = false) String mappingJson) {
 
-		ParsedSpreadsheet spreadsheet = reader.read(file);
+		WorkbookSnapshot workbook = reader.readWorkbook(file);
 		Map<SpreadsheetField, Integer> overrides = parseMappingOverrides(mappingJson);
-		return validationService.validate(spreadsheet, overrides);
+		return validationService.analyzeAndValidate(
+				workbook,
+				candidateId,
+				sheetIndex,
+				headerRow,
+				startColumn,
+				endColumn,
+				overrides);
 	}
 
 	private Map<SpreadsheetField, Integer> parseMappingOverrides(String mappingJson) {

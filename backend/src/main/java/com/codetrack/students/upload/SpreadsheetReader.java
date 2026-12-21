@@ -3,6 +3,7 @@ package com.codetrack.students.upload;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.StringReader;
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -11,8 +12,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -22,15 +25,18 @@ import org.apache.poi.openxml4j.opc.PackageAccess;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.DateUtil;
+import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
-import com.codetrack.students.upload.ParsedSpreadsheet.RawRow;
-import com.codetrack.students.upload.SpreadsheetPreviewResponse.SpreadsheetColumn;
+import com.codetrack.students.upload.WorkbookSnapshot.SheetData;
+import com.codetrack.students.upload.WorkbookSnapshot.SheetRow;
 import com.opencsv.CSVReader;
 import com.opencsv.CSVReaderBuilder;
 import com.opencsv.exceptions.CsvValidationException;
@@ -48,7 +54,7 @@ public class SpreadsheetReader {
 		this.properties = properties;
 	}
 
-	public ParsedSpreadsheet read(MultipartFile file) {
+	public WorkbookSnapshot readWorkbook(MultipartFile file) {
 		if (file == null || file.isEmpty()) {
 			throw new SpreadsheetUploadException(HttpStatus.BAD_REQUEST, "Please select a non-empty CSV or XLSX file.");
 		}
@@ -85,54 +91,40 @@ public class SpreadsheetReader {
 		};
 	}
 
-	private ParsedSpreadsheet readCsv(String fileName, long fileSizeBytes, byte[] bytes) {
+	private WorkbookSnapshot readCsv(String fileName, long fileSizeBytes, byte[] bytes) {
 		validateCsvContent(bytes);
 		String text = decodeCsvText(bytes);
 		if (text.startsWith("\uFEFF")) {
 			text = text.substring(1);
 		}
 
-		List<SpreadsheetColumn> headers = new ArrayList<>();
-		List<RawRow> rows = new ArrayList<>();
+		List<SheetRow> rows = new ArrayList<>();
 		List<String> fileWarnings = new ArrayList<>();
+		int maxCols = 0;
 
 		try (CSVReader reader = new CSVReaderBuilder(new StringReader(text)).build()) {
 			String[] rawLine;
 			int physicalRow = 0;
-			int columnCount = 0;
+			int nonEmptyCount = 0;
 
 			while ((rawLine = reader.readNext()) != null) {
 				physicalRow++;
 				if (isBlankArray(rawLine)) {
 					continue;
 				}
-
-				if (headers.isEmpty()) {
-					columnCount = rawLine.length;
-					for (int i = 0; i < columnCount; i++) {
-						String label = rawLine[i] == null ? "" : rawLine[i].replace("\uFEFF", "").trim();
-						headers.add(new SpreadsheetColumn(i, label.isEmpty() ? "Column " + (i + 1) : label));
-					}
-					continue;
-				}
-
-				if (rows.size() >= properties.maxRows()) {
+				nonEmptyCount++;
+				if (nonEmptyCount > properties.maxRows() + 100) {
 					throw new SpreadsheetUploadException(
 							HttpStatus.BAD_REQUEST,
-							"Spreadsheet exceeds the maximum allowed row limit of " + properties.maxRows() + " students.");
+							"Spreadsheet exceeds the maximum allowed row limit of " + properties.maxRows() + " rows.");
 				}
 
-				if (rawLine.length > columnCount) {
-					fileWarnings.add("Row " + physicalRow + " has " + rawLine.length
-							+ " values, which is more than the " + columnCount + " header columns. Extra values were ignored.");
+				List<String> values = new ArrayList<>(rawLine.length);
+				for (String cell : rawLine) {
+					values.add(cell == null ? "" : cell.replace("\uFEFF", "").trim());
 				}
-
-				List<String> values = new ArrayList<>(columnCount);
-				for (int i = 0; i < columnCount; i++) {
-					String cell = i < rawLine.length && rawLine[i] != null ? rawLine[i].trim() : "";
-					values.add(cell);
-				}
-				rows.add(new RawRow(physicalRow, values));
+				maxCols = Math.max(maxCols, values.size());
+				rows.add(new SheetRow(physicalRow, values));
 			}
 		} catch (CsvValidationException ex) {
 			throw new SpreadsheetUploadException(
@@ -143,14 +135,29 @@ public class SpreadsheetReader {
 			throw new SpreadsheetUploadException(HttpStatus.BAD_REQUEST, "Could not parse the CSV file.", ex);
 		}
 
-		if (headers.isEmpty()) {
-			throw new SpreadsheetUploadException(HttpStatus.BAD_REQUEST, "The CSV file does not contain any header row.");
+		if (rows.isEmpty()) {
+			throw new SpreadsheetUploadException(HttpStatus.BAD_REQUEST, "The CSV file does not contain any readable rows.");
 		}
 
-		return new ParsedSpreadsheet(fileName, fileSizeBytes, SpreadsheetFileType.CSV, null, headers, rows, fileWarnings);
+		// Pad all rows to consistent column width so column indexes never shift.
+		List<SheetRow> padded = new ArrayList<>(rows.size());
+		for (SheetRow row : rows) {
+			if (row.values().size() < maxCols) {
+				List<String> copy = new ArrayList<>(row.values());
+				while (copy.size() < maxCols) {
+					copy.add("");
+				}
+				padded.add(new SheetRow(row.rowNumber(), copy));
+			} else {
+				padded.add(row);
+			}
+		}
+
+		SheetData csvSheet = new SheetData(0, "CSV", padded.getLast().rowNumber(), maxCols, padded, Set.of());
+		return new WorkbookSnapshot(fileName, fileSizeBytes, SpreadsheetFileType.CSV, List.of(csvSheet), fileWarnings);
 	}
 
-	private ParsedSpreadsheet readXlsx(String fileName, long fileSizeBytes, byte[] bytes) {
+	private WorkbookSnapshot readXlsx(String fileName, long fileSizeBytes, byte[] bytes) {
 		validateXlsxStructure(bytes);
 
 		Path tempFile = null;
@@ -165,92 +172,25 @@ public class SpreadsheetReader {
 					throw new SpreadsheetUploadException(HttpStatus.BAD_REQUEST, "The XLSX workbook contains no sheets.");
 				}
 
+				DataFormatter formatter = new DataFormatter(Locale.ROOT);
+				FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+				List<SheetData> sheets = new ArrayList<>(workbook.getNumberOfSheets());
 				List<String> fileWarnings = new ArrayList<>();
-				if (workbook.getNumberOfSheets() > 1) {
-					fileWarnings.add("Workbook contains " + workbook.getNumberOfSheets()
-							+ " sheets. Only the first non-empty sheet was read.");
+
+				for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
+					Sheet sheet = workbook.getSheetAt(s);
+					if (sheet == null) {
+						continue;
+					}
+					sheets.add(extractSheet(s, sheet, formatter, evaluator));
 				}
 
-				Sheet sheet = findFirstNonEmptySheet(workbook);
-				if (sheet == null) {
+				boolean anyNonEmpty = sheets.stream().anyMatch(sheet -> !sheet.rows().isEmpty());
+				if (!anyNonEmpty) {
 					throw new SpreadsheetUploadException(HttpStatus.BAD_REQUEST, "The XLSX workbook contains no readable data.");
 				}
 
-				DataFormatter formatter = new DataFormatter(Locale.ROOT);
-				List<SpreadsheetColumn> headers = new ArrayList<>();
-				List<RawRow> rows = new ArrayList<>();
-				int columnCount = 0;
-
-				int firstRowNum = sheet.getFirstRowNum();
-				int lastRowNum = sheet.getLastRowNum();
-
-				for (int rowIndex = firstRowNum; rowIndex <= lastRowNum; rowIndex++) {
-					Row row = sheet.getRow(rowIndex);
-					if (row == null) {
-						continue;
-					}
-
-					int maxCell = Math.max(columnCount, Math.max(0, row.getLastCellNum()));
-					if (maxCell == 0) {
-						continue;
-					}
-
-					List<String> rawValues = new ArrayList<>(maxCell);
-					boolean hasContent = false;
-					for (int col = 0; col < maxCell; col++) {
-						String value = readCellValue(row.getCell(col), formatter);
-						if (!value.isEmpty()) {
-							hasContent = true;
-						}
-						rawValues.add(value);
-					}
-
-					if (!hasContent) {
-						continue;
-					}
-
-					if (headers.isEmpty()) {
-						int lastNonBlank = lastNonBlankIndex(rawValues);
-						columnCount = lastNonBlank + 1;
-						for (int col = 0; col < columnCount; col++) {
-							String label = rawValues.get(col).replace("\uFEFF", "").trim();
-							headers.add(new SpreadsheetColumn(col, label.isEmpty() ? "Column " + (col + 1) : label));
-						}
-						continue;
-					}
-
-					if (rows.size() >= properties.maxRows()) {
-						throw new SpreadsheetUploadException(
-								HttpStatus.BAD_REQUEST,
-								"Spreadsheet exceeds the maximum allowed row limit of " + properties.maxRows() + " students.");
-					}
-
-					if (lastNonBlankIndex(rawValues) >= columnCount) {
-						fileWarnings.add("Row " + (rowIndex + 1)
-								+ " contains values beyond the header columns. Extra values were ignored.");
-					}
-
-					List<String> normalized = new ArrayList<>(columnCount);
-					for (int col = 0; col < columnCount; col++) {
-						normalized.add(col < rawValues.size() ? rawValues.get(col) : "");
-					}
-					rows.add(new RawRow(rowIndex + 1, normalized));
-				}
-
-				if (headers.isEmpty()) {
-					throw new SpreadsheetUploadException(
-							HttpStatus.BAD_REQUEST,
-							"The XLSX sheet \"" + sheet.getSheetName() + "\" does not contain a header row.");
-				}
-
-				return new ParsedSpreadsheet(
-						fileName,
-						fileSizeBytes,
-						SpreadsheetFileType.XLSX,
-						sheet.getSheetName(),
-						headers,
-						rows,
-						fileWarnings);
+				return new WorkbookSnapshot(fileName, fileSizeBytes, SpreadsheetFileType.XLSX, sheets, fileWarnings);
 			}
 		} catch (SpreadsheetUploadException ex) {
 			throw ex;
@@ -275,32 +215,140 @@ public class SpreadsheetReader {
 		}
 	}
 
-	private static Sheet findFirstNonEmptySheet(XSSFWorkbook workbook) {
-		for (int i = 0; i < workbook.getNumberOfSheets(); i++) {
-			Sheet sheet = workbook.getSheetAt(i);
-			if (sheet != null && sheet.getPhysicalNumberOfRows() > 0) {
-				return sheet;
+	private SheetData extractSheet(int index, Sheet sheet, DataFormatter formatter, FormulaEvaluator evaluator) {
+		Set<Integer> bannerRows = new HashSet<>();
+		int maxMergedCol = 0;
+		for (CellRangeAddress region : sheet.getMergedRegions()) {
+			maxMergedCol = Math.max(maxMergedCol, region.getLastColumn() + 1);
+			if (region.getLastColumn() - region.getFirstColumn() >= 1) {
+				for (int r = region.getFirstRow(); r <= region.getLastRow(); r++) {
+					bannerRows.add(r + 1);
+				}
 			}
 		}
-		return null;
+
+		List<SheetRow> rows = new ArrayList<>();
+		int maxCols = maxMergedCol;
+		int firstRow = sheet.getFirstRowNum();
+		int lastRow = sheet.getLastRowNum();
+		int nonEmptyCount = 0;
+
+		if (sheet.getPhysicalNumberOfRows() > 0) {
+			for (int r = firstRow; r <= lastRow; r++) {
+				Row row = sheet.getRow(r);
+				if (row == null || row.getLastCellNum() <= 0) {
+					continue;
+				}
+				int cellLimit = row.getLastCellNum();
+				List<String> values = new ArrayList<>(cellLimit);
+				boolean hasContent = false;
+				for (int c = 0; c < cellLimit; c++) {
+					String val = readCellValue(row.getCell(c), formatter, evaluator);
+					if (!val.isEmpty()) {
+						hasContent = true;
+					}
+					values.add(val);
+				}
+				if (!hasContent) {
+					continue;
+				}
+				nonEmptyCount++;
+				if (nonEmptyCount > properties.maxRows() + 200) {
+					throw new SpreadsheetUploadException(
+							HttpStatus.BAD_REQUEST,
+							"Worksheet \"" + sheet.getSheetName() + "\" exceeds the maximum allowed row limit of "
+									+ properties.maxRows() + " rows.");
+				}
+				maxCols = Math.max(maxCols, lastNonBlankIndex(values) + 1);
+				rows.add(new SheetRow(r + 1, values));
+			}
+		}
+
+		// Pad rows to maxCols so column indices remain stable across every row in the sheet.
+		List<SheetRow> padded = new ArrayList<>(rows.size());
+		for (SheetRow row : rows) {
+			List<String> copy = new ArrayList<>(maxCols);
+			for (int c = 0; c < maxCols; c++) {
+				copy.add(c < row.values().size() ? row.values().get(c) : "");
+			}
+			padded.add(new SheetRow(row.rowNumber(), copy));
+		}
+
+		int totalRows = sheet.getPhysicalNumberOfRows() > 0 ? Math.max(0, lastRow + 1) : 0;
+		return new SheetData(index, sheet.getSheetName(), totalRows, maxCols, padded, bannerRows);
 	}
 
-	private static String readCellValue(Cell cell, DataFormatter formatter) {
+	private static String readCellValue(Cell cell, DataFormatter formatter, FormulaEvaluator evaluator) {
 		if (cell == null) {
 			return "";
 		}
-		if (cell.getCellType() == CellType.FORMULA) {
-			return switch (cell.getCachedFormulaResultType()) {
-				case STRING -> cell.getStringCellValue().trim();
-				case NUMERIC -> formatter.formatRawCellContents(
-						cell.getNumericCellValue(),
-						cell.getCellStyle() != null ? cell.getCellStyle().getDataFormat() : 0,
-						cell.getCellStyle() != null ? cell.getCellStyle().getDataFormatString() : null).trim();
-				case BOOLEAN -> Boolean.toString(cell.getBooleanCellValue());
-				default -> "";
-			};
+		CellType type = cell.getCellType();
+		if (type == CellType.FORMULA) {
+			return readFormulaValue(cell, formatter, evaluator);
+		}
+		if (type == CellType.NUMERIC) {
+			return formatNumericCell(cell, cell.getNumericCellValue(), formatter);
+		}
+		if (type == CellType.STRING) {
+			return cell.getStringCellValue().replace("\uFEFF", "").trim();
+		}
+		if (type == CellType.BOOLEAN) {
+			return Boolean.toString(cell.getBooleanCellValue());
+		}
+		if (type == CellType.BLANK || type == CellType.ERROR) {
+			return "";
 		}
 		return formatter.formatCellValue(cell).trim();
+	}
+
+	private static String readFormulaValue(Cell cell, DataFormatter formatter, FormulaEvaluator evaluator) {
+		CellType cached = cell.getCachedFormulaResultType();
+		if (cached == CellType.STRING) {
+			return cell.getStringCellValue().replace("\uFEFF", "").trim();
+		}
+		if (cached == CellType.NUMERIC) {
+			return formatNumericCell(cell, cell.getNumericCellValue(), formatter);
+		}
+		if (cached == CellType.BOOLEAN) {
+			return Boolean.toString(cell.getBooleanCellValue());
+		}
+		// Fallback to evaluating safe in-workbook formulas when no cached result exists.
+		try {
+			var evaluated = evaluator.evaluate(cell);
+			if (evaluated == null) {
+				return "";
+			}
+			return switch (evaluated.getCellType()) {
+				case STRING -> evaluated.getStringValue().replace("\uFEFF", "").trim();
+				case NUMERIC -> formatNumericCell(cell, evaluated.getNumberValue(), formatter);
+				case BOOLEAN -> Boolean.toString(evaluated.getBooleanValue());
+				default -> "";
+			};
+		} catch (RuntimeException ex) {
+			return "";
+		}
+	}
+
+	private static String formatNumericCell(Cell cell, double numericValue, DataFormatter formatter) {
+		if (DateUtil.isCellDateFormatted(cell)) {
+			return formatter.formatCellValue(cell).trim();
+		}
+		String formatString = cell.getCellStyle() != null ? cell.getCellStyle().getDataFormatString() : null;
+		// Preserve explicit leading-zero custom formats (e.g. "000000").
+		if (formatString != null && formatString.matches("^0+$")) {
+			return formatter.formatRawCellContents(
+					numericValue,
+					cell.getCellStyle().getDataFormat(),
+					formatString).trim();
+		}
+		// Prevent integer IDs/registration numbers from turning into scientific notation (e.g. 2.21011E+11).
+		if (Double.isFinite(numericValue) && Math.rint(numericValue) == numericValue) {
+			return BigDecimal.valueOf(numericValue).stripTrailingZeros().toPlainString();
+		}
+		return formatter.formatRawCellContents(
+				numericValue,
+				cell.getCellStyle() != null ? cell.getCellStyle().getDataFormat() : 0,
+				formatString).trim();
 	}
 
 	private static void validateCsvContent(byte[] bytes) {

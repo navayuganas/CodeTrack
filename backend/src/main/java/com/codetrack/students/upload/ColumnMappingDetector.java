@@ -23,12 +23,13 @@ public class ColumnMappingDetector {
 				"roll number", "roll no", "rollno", "roll", "roll num", "roll id",
 				"student roll", "student roll number", "student roll no", "student id",
 				"reg no", "reg number", "regno", "registration number", "registration no",
-				"register number", "register no", "enrollment no", "enrollment number",
-				"enrolment no", "enrolment number", "usn", "htno", "hall ticket", "hall ticket no", "id"));
+				"register number", "register no", "admission number", "admission no",
+				"enrollment no", "enrollment number", "enrolment no", "enrolment number",
+				"usn", "htno", "hall ticket", "hall ticket no", "id no", "id number"));
 
 		EXACT_ALIASES.put(SpreadsheetField.STUDENT_NAME, List.of(
 				"student name", "name", "full name", "fullname", "student full name",
-				"student", "candidate name", "learner name", "participant name", "first name"));
+				"candidate name", "learner name", "participant name", "student"));
 
 		EXACT_ALIASES.put(SpreadsheetField.EMAIL, List.of(
 				"email", "email address", "email id", "e mail", "e mail address", "e mail id",
@@ -37,13 +38,13 @@ public class ColumnMappingDetector {
 
 		EXACT_ALIASES.put(SpreadsheetField.LEETCODE_USERNAME, List.of(
 				"leetcode username", "leetcode handle", "leetcode id", "leetcode user", "leetcode user name",
-				"leetcode profile", "leetcode account", "leetcode", "lc username", "lc handle", "lc id", "lc user",
-				"lc profile", "lc account", "lc"));
+				"leetcode profile", "leetcode account", "leetcode", "lc username", "lc handle", "lc id",
+				"lc user", "lc profile", "lc account", "lc"));
 
 		EXACT_ALIASES.put(SpreadsheetField.CODECHEF_USERNAME, List.of(
 				"codechef username", "codechef handle", "codechef id", "codechef user", "codechef user name",
-				"codechef profile", "codechef account", "codechef", "cc username", "cc handle", "cc id", "cc user",
-				"cc profile", "cc account", "cc"));
+				"codechef profile", "codechef account", "codechef", "cc username", "cc handle", "cc id",
+				"cc user", "cc profile", "cc account", "cc"));
 
 		EXACT_ALIASES.put(SpreadsheetField.CODEFORCES_USERNAME, List.of(
 				"codeforces username", "codeforces handle", "codeforces id", "codeforces user",
@@ -54,12 +55,15 @@ public class ColumnMappingDetector {
 		CONTAINS_ALIASES.put(SpreadsheetField.CODECHEF_USERNAME, List.of("codechef", "code chef"));
 		CONTAINS_ALIASES.put(SpreadsheetField.CODEFORCES_USERNAME, List.of("codeforces", "code forces"));
 		CONTAINS_ALIASES.put(SpreadsheetField.EMAIL, List.of("email", "e mail", "mail id"));
-		CONTAINS_ALIASES.put(SpreadsheetField.ROLL_NUMBER, List.of("roll", "registration", "reg no", "enrollment", "enrolment"));
-		CONTAINS_ALIASES.put(SpreadsheetField.STUDENT_NAME, List.of("student name", "full name", "name"));
+		CONTAINS_ALIASES.put(SpreadsheetField.ROLL_NUMBER,
+				List.of("roll no", "roll num", "roll number", "registration", "register no", "reg no", "admission",
+						"enrollment", "enrolment", "student id"));
+		CONTAINS_ALIASES.put(SpreadsheetField.STUDENT_NAME, List.of("student name", "full name", "candidate name"));
 	}
 
-	public Map<SpreadsheetField, Integer> detect(List<SpreadsheetColumn> headers) {
+	public DetectionResult detectWithQuality(List<SpreadsheetColumn> headers) {
 		Map<SpreadsheetField, Integer> mapping = new EnumMap<>(SpreadsheetField.class);
+		Set<SpreadsheetField> exactMatches = new HashSet<>();
 		for (SpreadsheetField field : SpreadsheetField.values()) {
 			mapping.put(field, null);
 		}
@@ -75,11 +79,12 @@ public class ColumnMappingDetector {
 			Integer matchedIndex = findExactMatch(normalizedHeaders, aliases, usedColumns);
 			if (matchedIndex != null) {
 				mapping.put(field, matchedIndex);
+				exactMatches.add(field);
 				usedColumns.add(matchedIndex);
 			}
 		}
 
-		// Pass 2: fuzzy contains matching for remaining unmapped fields.
+		// Pass 2: fuzzy contains matching for remaining unmapped fields (short headers only).
 		for (SpreadsheetField field : SpreadsheetField.values()) {
 			if (mapping.get(field) != null) {
 				continue;
@@ -92,7 +97,24 @@ public class ColumnMappingDetector {
 			}
 		}
 
-		return mapping;
+		return new DetectionResult(mapping, exactMatches);
+	}
+
+	public Map<SpreadsheetField, Integer> detect(List<SpreadsheetColumn> headers) {
+		return detectWithQuality(headers).mapping();
+	}
+
+	public boolean isHeaderAlias(String rawCell) {
+		String normalized = normalizeHeader(rawCell);
+		if (normalized.isEmpty() || normalized.length() > 45) {
+			return false;
+		}
+		for (SpreadsheetField field : SpreadsheetField.values()) {
+			if (EXACT_ALIASES.getOrDefault(field, List.of()).contains(normalized)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public Map<SpreadsheetField, Integer> resolveMapping(
@@ -109,23 +131,28 @@ public class ColumnMappingDetector {
 			return resolved;
 		}
 
+		Set<Integer> validIndices = new HashSet<>();
+		for (SpreadsheetColumn header : headers) {
+			validIndices.add(header.index());
+		}
+
 		for (Map.Entry<SpreadsheetField, Integer> entry : overrides.entrySet()) {
 			SpreadsheetField field = entry.getKey();
 			Integer columnIndex = entry.getValue();
-			if (columnIndex == null || columnIndex < 0) {
-				if (columnIndex != null && columnIndex < -1) {
-					throw new SpreadsheetUploadException(
-							HttpStatus.BAD_REQUEST,
-							"Invalid column index " + columnIndex + " for " + field.displayName() + ".");
-				}
+			if (columnIndex == null || columnIndex == -1) {
 				resolved.put(field, null);
 				continue;
 			}
-			if (columnIndex >= headers.size()) {
+			if (columnIndex < -1) {
+				throw new SpreadsheetUploadException(
+						HttpStatus.BAD_REQUEST,
+						"Invalid column index " + columnIndex + " for " + field.displayName() + ".");
+			}
+			if (!validIndices.contains(columnIndex)) {
 				throw new SpreadsheetUploadException(
 						HttpStatus.BAD_REQUEST,
 						"Column index " + columnIndex + " for " + field.displayName()
-								+ " is out of range (file has " + headers.size() + " columns).");
+								+ " is not present in the selected table.");
 			}
 			resolved.put(field, columnIndex);
 		}
@@ -138,9 +165,14 @@ public class ColumnMappingDetector {
 			}
 			SpreadsheetField existing = used.putIfAbsent(index, field);
 			if (existing != null) {
+				String colName = headers.stream()
+						.filter(h -> h.index() == index)
+						.map(SpreadsheetColumn::name)
+						.findFirst()
+						.orElse(String.valueOf(index));
 				throw new SpreadsheetUploadException(
 						HttpStatus.BAD_REQUEST,
-						"Column \"" + headers.get(index).name() + "\" is mapped to both "
+						"Column \"" + colName + "\" is mapped to both "
 								+ existing.displayName() + " and " + field.displayName()
 								+ ". Each column can only be mapped to one field.");
 			}
@@ -170,7 +202,11 @@ public class ColumnMappingDetector {
 					continue;
 				}
 				String header = normalizedHeaders.get(i);
-				if (!header.isEmpty() && header.contains(pattern)) {
+				// Avoid matching long descriptive sentences/banners as column headings.
+				if (header.isEmpty() || header.length() > 45) {
+					continue;
+				}
+				if (header.contains(pattern)) {
 					return i;
 				}
 			}
@@ -182,11 +218,16 @@ public class ColumnMappingDetector {
 		if (raw == null) {
 			return "";
 		}
-		String cleaned = raw.replace("\uFEFF", "")
+		return raw.replace("\uFEFF", "")
+				.replaceAll("[\\r\\n\\t]+", " ")
 				.toLowerCase(Locale.ROOT)
 				.replaceAll("[_\\-/.,:;()\\[\\]{}#*]+", " ")
 				.replaceAll("\\s+", " ")
 				.trim();
-		return cleaned;
+	}
+
+	public record DetectionResult(
+			Map<SpreadsheetField, Integer> mapping,
+			Set<SpreadsheetField> exactMatches) {
 	}
 }

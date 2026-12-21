@@ -16,7 +16,35 @@ public record SpreadsheetPreviewResponse(
 		List<ParsedStudentRow> rows,
 		List<String> fileWarnings,
 		List<String> fileErrors,
-		UploadSummary summary) {
+		UploadSummary summary,
+		List<SheetSummary> sheets,
+		List<TableCandidate> candidates,
+		String selectedCandidateId,
+		Integer selectedSheetIndex,
+		Integer selectedHeaderRowNumber,
+		boolean selectionRequired,
+		DetectionStatus detectionStatus,
+		Double detectionConfidence,
+		List<RawRowPreview> sheetRowsPreview) {
+
+	public enum DetectionStatus {
+		RECOMMENDED,
+		MULTIPLE_CANDIDATES,
+		MANUAL_REQUIRED
+	}
+
+	public record SheetSummary(
+			int index,
+			String name,
+			int totalRows,
+			int maxColumns,
+			int nonEmptyRows) {
+	}
+
+	public record RawRowPreview(
+			int rowNumber,
+			List<String> values) {
+	}
 
 	public record SpreadsheetColumn(int index, String name) {
 	}
