@@ -4,9 +4,25 @@ server:
 spring:
   application:
     name: codetrack
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
 
 codetrack:
   cors:
     allowed-origins:
       - http://localhost:5173
       - http://127.0.0.1:5173
+  upload:
+    max-file-size-bytes: 5242880
+    max-rows: 5000
+  platforms:
+    cache-ttl: 15m
+    codeforces:
+      base-url: https://codeforces.com/api
+      min-interval: 2s
+      request-timeout: 20s
+      connect-timeout: 5s
+      status-page-size: 1000
+      max-status-pages: 10

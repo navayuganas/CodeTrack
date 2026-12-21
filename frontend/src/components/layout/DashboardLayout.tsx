@@ -6,6 +6,7 @@ import { Sidebar } from './Sidebar.tsx'
 const titles: Record<string, string> = {
   '/dashboard': 'Overview',
   '/dashboard/students': 'Students',
+  '/dashboard/collection': 'Collection',
   '/dashboard/performance': 'Performance',
   '/dashboard/reports': 'Reports',
 }

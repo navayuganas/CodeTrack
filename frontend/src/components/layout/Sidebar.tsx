@@ -1,10 +1,11 @@
-import { FileText, LayoutDashboard, LineChart, Users } from 'lucide-react'
+import { CloudDownload, FileText, LayoutDashboard, LineChart, Users } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import { Brand } from '../Brand.tsx'
 
 const items = [
   { to: '/dashboard', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/dashboard/students', label: 'Students', icon: Users, end: false },
+  { to: '/dashboard/collection', label: 'Collection', icon: CloudDownload, end: false },
   { to: '/dashboard/performance', label: 'Performance', icon: LineChart, end: false },
   { to: '/dashboard/reports', label: 'Reports', icon: FileText, end: false },
 ]
