@@ -9,6 +9,7 @@ export type SpreadsheetField =
 export type SpreadsheetFileType = 'CSV' | 'XLSX'
 export type RowStatus = 'VALID' | 'WARNING' | 'ERROR'
 export type IssueSeverity = 'ERROR' | 'WARNING'
+export type DetectionStatus = 'RECOMMENDED' | 'MULTIPLE_CANDIDATES' | 'MANUAL_REQUIRED'
 
 export type SpreadsheetColumn = {
   index: number
@@ -16,6 +17,37 @@ export type SpreadsheetColumn = {
 }
 
 export type ColumnMapping = Record<SpreadsheetField, number | null>
+
+export type SheetSummary = {
+  index: number
+  name: string
+  totalRows: number
+  maxColumns: number
+  nonEmptyRows: number
+}
+
+export type RawRowPreview = {
+  rowNumber: number
+  values: string[]
+}
+
+export type TableCandidate = {
+  id: string
+  sheetIndex: number
+  sheetName: string
+  headerRowNumber: number
+  startColumnIndex: number
+  endColumnIndex: number
+  dataStartRowNumber: number
+  dataEndRowNumber: number
+  headers: SpreadsheetColumn[]
+  columnMapping: ColumnMapping
+  estimatedStudentRows: number
+  confidence: number
+  recommended: boolean
+  reason: string
+  sampleRows: Array<Record<string, string>>
+}
 
 export type RowIssue = {
   severity: IssueSeverity
@@ -61,6 +93,22 @@ export type SpreadsheetPreviewResponse = {
   fileWarnings: string[]
   fileErrors: string[]
   summary: UploadSummary
+  sheets: SheetSummary[]
+  candidates: TableCandidate[]
+  selectedCandidateId: string | null
+  selectedSheetIndex: number | null
+  selectedHeaderRowNumber: number | null
+  selectionRequired: boolean
+  detectionStatus: DetectionStatus
+  detectionConfidence: number | null
+  sheetRowsPreview: RawRowPreview[]
+}
+
+export type UploadOptions = {
+  candidateId?: string | null
+  sheetIndex?: number | null
+  headerRow?: number | null
+  mapping?: ColumnMapping | null
 }
 
 export type StudentProfile = {
@@ -104,13 +152,22 @@ async function readErrorMessage(response: Response, fallback: string): Promise<s
 
 export async function uploadSpreadsheet(
   file: File,
-  mapping?: ColumnMapping | null,
+  options?: UploadOptions,
   signal?: AbortSignal,
 ): Promise<SpreadsheetPreviewResponse> {
   const formData = new FormData()
   formData.append('file', file)
-  if (mapping) {
-    formData.append('mapping', JSON.stringify(mapping))
+  if (options?.candidateId) {
+    formData.append('candidateId', options.candidateId)
+  }
+  if (options?.sheetIndex !== null && options?.sheetIndex !== undefined) {
+    formData.append('sheetIndex', String(options.sheetIndex))
+  }
+  if (options?.headerRow !== null && options?.headerRow !== undefined) {
+    formData.append('headerRow', String(options.headerRow))
+  }
+  if (options?.mapping) {
+    formData.append('mapping', JSON.stringify(options.mapping))
   }
 
   const response = await fetch(`${apiBaseUrl}/api/students/upload`, {

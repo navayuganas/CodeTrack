@@ -1,62 +1,41 @@
-<<<<<<< HEAD
-# CodeTrack
-=======
 # CodeTrack
 
-CodeTrack is a student coding performance monitoring and report generation system. This phase sets up the React frontend and the Spring Boot API. There is no database and no authentication yet.
+CodeTrack is a student coding performance monitoring and report generation system built with a React + TypeScript frontend and a Java 21 / Spring Boot 3 backend. All student records and collected statistics are held strictly in memory (no database).
 
 ## Structure
 
 ```text
 codetrack/
   frontend/   React, TypeScript, Vite, Tailwind CSS
-  backend/    Java 21, Spring Boot 3, Maven
+  backend/    Java 21, Spring Boot 3, Maven, Apache POI, OpenCSV
 ```
 
-The frontend calls `/api/*`. In development, Vite proxies those requests to `http://localhost:8080`. The backend also allows the Vite origins through CORS, so the API can be called directly.
+In development, Vite proxies `/api/*` requests to `http://localhost:8080`. CORS is configured in `backend/src/main/resources/application.yaml` under `codetrack.cors.allowed-origins`.
 
 ## Prerequisites
 
-- Node.js 22 or newer
-- npm 10 or newer
-- JDK 21 or newer (the Maven build targets Java 21)
+- Node.js 22 or newer (npm 10+)
+- JDK 21 or newer
 - Maven 3.9 or newer
 
-## Backend
+## Running the Project
+
+### Backend
 
 ```powershell
 cd backend
 mvn spring-boot:run
 ```
 
-The API listens on [http://localhost:8080](http://localhost:8080).
+> **Windows Unicode path note:** If the workspace path contains non-ASCII characters (such as `ドキュメント`) and `mvn spring-boot:run` fails with `ClassNotFoundException`, build and run the JAR directly:
+> ```powershell
+> mvn -o -f backend/pom.xml package -DskipTests
+> java -jar backend/target/codetrack-0.0.1-SNAPSHOT.jar
+> ```
 
-Health check:
+API listens on `http://localhost:8080`.
 
-```powershell
-curl http://localhost:8080/api/health
-```
-
-Expected shape:
-
-```json
-{
-  "status": "UP",
-  "service": "codetrack",
-  "timestamp": "2026-12-21T00:00:00Z"
-}
-```
-
-Run the API test:
-
-```powershell
-cd backend
-mvn test
-```
-
-CORS origins are configured in `backend/src/main/resources/application.yaml` under `codetrack.cors.allowed-origins`.
-
-## Frontend
+### Frontend
 
 ```powershell
 cd frontend
@@ -65,24 +44,32 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173). **Get Started** opens the dashboard. The Overview page shows the live health check.
+Open `http://localhost:5173`.
 
-`frontend/.env.example` documents `VITE_API_BASE_URL`. Leave it empty to use the Vite proxy. Set it to the API origin when you are not using that proxy.
+## API Overview
 
-Production build:
+- `GET /api/health` — Backend health check.
+- `POST /api/students/upload` — Multipart CSV/XLSX upload with full-workbook inspection, dynamic header/table discovery, optional candidate/sheet/header-row/mapping overrides, and row-level validation preview.
+- `GET /api/students`, `PUT /api/students` — Read or confirm the in-memory student roster.
+- `GET /api/platforms` — Supported platform capabilities and access policy metadata.
+- `GET /api/stats` — Current in-memory student statistics snapshot.
+- `POST /api/stats/fetch` — Fetch or refresh a single `(rollNumber, platform)` lookup.
+- `POST /api/stats/retry-failed` — Retry failed/rate-limited/pending lookups on supported platforms.
+- `POST /api/stats/collect` — Trigger collection for the confirmed roster.
+- `GET /api/analytics` — Compute analytics over currently collected in-memory stats.
+
+## Platform Data Access Policy
+
+- **Codeforces:** Uses the official public REST API (`https://codeforces.com/api`) with rate limiting (1 req / 2s) and 15-minute caching.
+- **LeetCode & CodeChef:** Do not provide open official public APIs for user statistics. CodeTrack does not scrape or call unofficial endpoints; lookups report `UNAVAILABLE` with `null` values (never fabricated zeros).
+
+## Testing
 
 ```powershell
-cd frontend
-npm run build
+# Backend
+mvn -o -f backend/pom.xml test
+
+# Frontend
+npm --prefix frontend run build
+npm --prefix frontend run lint
 ```
-
-## What is included
-
-- Landing page with the CodeTrack name, a short description, and a Get Started button
-- Dashboard shell with sidebar navigation
-- `GET /api/health`
-- Shared API client and dev proxy
-- Validation support on the classpath for later request DTOs
-
-Students, performance scoring, and report generation are navigation placeholders for later phases.
->>>>>>> 824d3c9 (Initialize CodeTrack project architecture)
